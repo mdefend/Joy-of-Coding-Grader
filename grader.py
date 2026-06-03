@@ -4,7 +4,7 @@ import re
 import os
 import anthropic
 from dotenv import load_dotenv
-from pypdf import PdfReader
+# from pypdf import PdfReader
 load_dotenv() 
 client = anthropic.Anthropic( # defaults to os.environ.get("ANTHROPIC_API_KEY") which is what we use  
 )
@@ -15,7 +15,7 @@ PDF_PROMPT = """You are a scanner that converts PDF info to text for a teacher t
             The PDF should be formatted with the question first, followed by the student's answer. 
             Please extract the question number and the student's answer for each question in a JSON. 
             The question numbers should have the key \"numbers\" and the student answers should have the key answer \"answers\". 
-            If an answer is blank or not found, please put <BLANK> in the json. Do not grade the answers, just retrieve them. """
+            If an answer is blank or not found, please put <BLANK> in the json. After doing this, move to next paragraph of the prompt. """
 GRADER_PROMPT = """You are a tutor for an introductory Python coding course for middle and high schoolers. 
                     Your task is to grade the student's response to the question below. ]
                     Your grade should be formatted in JSON with 3 keys: a “pass” key that is true or false, 
@@ -63,18 +63,20 @@ class Grader:
         error_check = self.config_setup("intro_coding", "assignment_1.json")
         if error_check != None: 
             return error_check
-        student_resp = self.extract_pdf_data()
-        if isinstance(student_resp, dict) and "grader_error" in student_resp:
-            return student_resp
-        if all(a == "<BLANK>" for a in student_resp['answers']):
-            return {"grader_error": "all blank"}
-        prompt = self.build_prompt(student_resp['answers'])
-        claude_resp = self.api_call(GRADER_PROMPT, {"type": "text", "text": prompt})
+        pdf_payload = self.extract_pdf_data()
+        if "grader_error" in pdf_payload:
+            return pdf_payload
+        prompt = self.build_prompt()
+        claude_resp = self.api_call(prompt, pdf_payload)
         claude_resp = json.loads(claude_resp)
+
+        if all(a == "<BLANK>" for a in claude_resp["student_resp"]['answers']):
+            return {"grader_error": "all blank"}
+
         results = { 
             'assignment': self.assignment,
-            'student' : student_resp,
-            'grades' : claude_resp,
+            'student' : claude_resp["student_resp"],
+            'grades' : claude_resp["questions"],
         }
         return results
     def config_scan(self):
@@ -116,8 +118,9 @@ class Grader:
                 "data": pdf_base64
             }
         }
-        api_resp = self.api_call(PDF_PROMPT,content)
-        return self.parse_grading_response(api_resp)
+        # api_resp = self.api_call(PDF_PROMPT,content)
+        # return self.parse_grading_response(api_resp)
+        return content
         
     def parse_grading_response(self, raw: str) -> dict:
         """Cleans up api response, in case claude has weird formatting."""
@@ -143,30 +146,38 @@ class Grader:
         User: {failing["user"]}
         Response: {json.dumps(failing["response"])}"""
 
-    def build_prompt(self, answers: dict) -> str:
+    def build_prompt(self) -> str:
         """Builds the combined prompt with student respones and questions."""
         context_str = ", ".join(self.context)
     
-        questions_str = ""
-        for q in self.questions_examples:
-            questions_str += f"""
-    ---
-    Question {q["number"]}: {q["question"]}
+    #     questions_str = ""
+    #     for q in self.questions_examples:
+    #         questions_str += f"""
+    # ---
+    # Question {q["number"]}: {q["question"]}
 
-    {self.format_examples(q)}
+    # {self.format_examples(q)}
 
-    Student Answer: {answers[int(q['number']) - 1]}
-    """
+    # Student Answer: {answers[int(q['number']) - 1]}
+    # """
 
         return f"""Context: {{{context_str}}}
 
-    Grade each of the following student answers using the examples as a guide.
+    Use the attached PDF to do the following: {PDF_PROMPT}
 
-    {questions_str}
+    Using the data from above do the following: {GRADER_PROMPT}
 
     ---
-    Return a single JSON object with this structure:
-    {{
+    Return a single JSON object with this structure under the key 'questions' and
+    return the student responses from the PDF in the format described before under the key 'student_resp':
+    
+    """ + """
+
+    {"student_resp": {
+    "numbers": [1, 2, 3, 4, 5, 6, 7, 8],
+    "answers": ["ans_1", "ans_2", "ans_3", "ans_4", "ans_5", "ans_6", "ans_7", "ans_8"]
+    },
+    "questions": {
     "question_1": {{"pass": true/false, "percentage": 0-100, "feedback": "..."}},
     "question_2": {{"pass": true/false, "percentage": 0-100, "feedback": "..."}},
     "question_3": {{"pass": true/false, "percentage": 0-100, "feedback": "..."}},
